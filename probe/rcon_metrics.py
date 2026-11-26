@@ -30,7 +30,7 @@ class TickMetrics:
 
 
 def parse_tick_query(output: str) -> TickMetrics:
-    """Parse `/tick query` output from Minecraft 1.20.3+ / 1.21.x servers."""
+    """Parse `/tick query` output from Minecraft 1.20.3+ / 26.2 servers."""
     avg_match = _TICK_AVG_RE.search(output)
     pct_match = _TICK_PCT_RE.search(output)
     return TickMetrics(

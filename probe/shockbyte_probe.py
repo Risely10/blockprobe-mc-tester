@@ -15,6 +15,7 @@ from typing import List, Optional
 from dotenv import load_dotenv
 
 from probe import db
+from probe.protocol import DEFAULT_PROTOCOL_VERSION
 
 
 def encode_varint(value: int) -> bytes:
@@ -78,7 +79,12 @@ class PingResult:
     error: Optional[str] = None
 
 
-def server_list_ping(host: str, port: int, protocol_version: int = 769, timeout: float = 4.0) -> PingResult:
+def server_list_ping(
+    host: str,
+    port: int,
+    protocol_version: int = DEFAULT_PROTOCOL_VERSION,
+    timeout: float = 4.0,
+) -> PingResult:
     """Perform one standard Minecraft Status + Ping round-trip (safe, read-only)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
@@ -151,6 +157,7 @@ def run_ping_series(
     *,
     seconds: int = 30,
     interval_s: float = 1.0,
+    protocol_version: int = DEFAULT_PROTOCOL_VERSION,
     save_db: bool = True,
     profile_name: str = "remote-ping",
     dsn: Optional[str] = None,
@@ -180,7 +187,7 @@ def run_ping_series(
     count = max(1, int(seconds / safe_interval))
     try:
         for idx in range(count):
-            res = server_list_ping(host, port)
+            res = server_list_ping(host, port, protocol_version=protocol_version)
             results.append(res)
             elapsed = round(time.monotonic() - start, 2)
             samples.append((
@@ -219,6 +226,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("SHOCKBYTE_PORT", "25565")))
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--protocol-version", type=int, default=DEFAULT_PROTOCOL_VERSION)
     parser.add_argument("--profile", default="shockbyte-wan")
     parser.add_argument("--no-db", action="store_true")
     args = parser.parse_args()
@@ -228,6 +236,7 @@ def main() -> None:
         args.port,
         seconds=args.seconds,
         interval_s=args.interval,
+        protocol_version=args.protocol_version,
         save_db=not args.no_db,
         profile_name=args.profile,
     )

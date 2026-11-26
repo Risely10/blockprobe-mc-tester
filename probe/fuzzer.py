@@ -15,7 +15,14 @@ from typing import List, Optional, Tuple
 from dotenv import load_dotenv
 
 from probe import db
-from probe.protocol import PROTOCOL_1_21_4, build_handshake, build_login_start, encode_varint, pack_packet
+from probe.protocol import (
+    DEFAULT_PROTOCOL_VERSION,
+    build_handshake,
+    build_login_start,
+    encode_varint,
+    get_protocol_spec,
+    pack_packet,
+)
 from probe.shockbyte_probe import server_list_ping
 
 
@@ -28,8 +35,15 @@ class FuzzCase:
     payload: bytes
 
 
-def generate_fuzz_case(case_index: int, seed: int, host: str = "127.0.0.1", port: int = 25565) -> FuzzCase:
+def generate_fuzz_case(
+    case_index: int,
+    seed: int,
+    host: str = "127.0.0.1",
+    port: int = 25565,
+    protocol_version: int = DEFAULT_PROTOCOL_VERSION,
+) -> FuzzCase:
     """Deterministically generate one broken or out-of-order Minecraft TCP payload."""
+    spec = get_protocol_spec(protocol_version)
     rng = random.Random(seed ^ (case_index * 2654435761))
     category = case_index % 6
 
@@ -50,8 +64,8 @@ def generate_fuzz_case(case_index: int, seed: int, host: str = "127.0.0.1", port
 
     if category == 3:
         # Valid Handshake into Login, then send Play-state packet ID out-of-order
-        hs = build_handshake(host, port, 2, PROTOCOL_1_21_4)
-        bogus_play = pack_packet(0x1C, struct.pack(">dddB", 1e9, -1e9, 1e9, 0x01))
+        hs = build_handshake(host, port, 2, protocol_version)
+        bogus_play = pack_packet(spec.play_c2s_position, struct.pack(">dddB", 1e9, -1e9, 1e9, 0x01))
         return FuzzCase(case_index, seed, "login", "out_of_order_state", hs + bogus_play)
 
     if category == 4:
@@ -61,9 +75,9 @@ def generate_fuzz_case(case_index: int, seed: int, host: str = "127.0.0.1", port
         return FuzzCase(case_index, seed, "handshake", "negative_length_varint", payload)
 
     # Category 5: Mutated Login Start with invalid UTF-8 / truncated UUID
-    hs = build_handshake(host, port, 2, PROTOCOL_1_21_4)
+    hs = build_handshake(host, port, 2, protocol_version)
     if rng.random() < 0.5:
-        mutated = bytearray(build_login_start(f"fuzz_{case_index % 999}"))
+        mutated = bytearray(build_login_start(f"fuzz_{case_index % 999}", protocol_version=protocol_version))
         cut = rng.randint(1, max(1, len(mutated) - 1))
         payload = hs + bytes(mutated[:cut])
         return FuzzCase(case_index, seed, "login", "truncated_login_start", payload)
@@ -109,6 +123,7 @@ def run_fuzz_campaign(
     seed: int = 42,
     check_every: int = 50,
     timeout: float = 0.4,
+    protocol_version: int = DEFAULT_PROTOCOL_VERSION,
     save_db: bool = True,
     dsn: Optional[str] = None,
 ) -> dict:
@@ -124,7 +139,7 @@ def run_fuzz_campaign(
             test_type="fuzz",
             target_host=host,
             target_port=port,
-            notes=f"{count} deterministic malformed-packet cases (seed={seed})",
+            notes=f"{count} deterministic malformed-packet cases (seed={seed}, protocol={protocol_version})",
         )
 
     rows = []
@@ -133,13 +148,24 @@ def run_fuzz_campaign(
 
     try:
         for idx in range(count):
-            case = generate_fuzz_case(idx, seed, host=host, port=port)
+            case = generate_fuzz_case(
+                idx,
+                seed,
+                host=host,
+                port=port,
+                protocol_version=protocol_version,
+            )
             outcome, resp_ms = send_fuzz_case(host, port, case, timeout=timeout)
             outcomes[outcome] = outcomes.get(outcome, 0) + 1
 
             alive = True
             if (idx + 1) % check_every == 0 or idx + 1 == count:
-                ping = server_list_ping(health_host, health_port, timeout=3.0)
+                ping = server_list_ping(
+                    health_host,
+                    health_port,
+                    protocol_version=protocol_version,
+                    timeout=3.0,
+                )
                 alive = ping.ok
                 if not alive:
                     crashed = True
@@ -183,6 +209,7 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timeout", type=float, default=0.4)
+    parser.add_argument("--protocol-version", type=int, default=DEFAULT_PROTOCOL_VERSION)
     parser.add_argument("--no-db", action="store_true")
     args = parser.parse_args()
 
@@ -195,6 +222,7 @@ def main() -> None:
         count=args.count,
         seed=args.seed,
         timeout=args.timeout,
+        protocol_version=args.protocol_version,
         save_db=not args.no_db,
     )
     print(f"Fuzz campaign complete: {summary}")

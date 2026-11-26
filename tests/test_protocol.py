@@ -7,10 +7,14 @@ import pytest
 
 from probe.fuzzer import generate_fuzz_case
 from probe.protocol import (
+    DEFAULT_PROTOCOL_VERSION,
+    PROTOCOL_1_21_4,
+    PROTOCOL_26_2,
     decode_string,
     decode_varint,
     encode_string,
     encode_varint,
+    get_protocol_spec,
     offline_player_uuid,
     pack_packet,
 )
@@ -68,3 +72,20 @@ def test_fuzz_generator_is_deterministic(idx: int, seed: int) -> None:
     c2 = generate_fuzz_case(idx, seed)
     assert c1 == c2
     assert len(c1.payload) > 0
+
+
+def test_protocol_specs_default_to_26_2_and_keep_1_21_4() -> None:
+    assert DEFAULT_PROTOCOL_VERSION == PROTOCOL_26_2 == 776
+    spec_26_2 = get_protocol_spec(PROTOCOL_26_2)
+    assert spec_26_2.version_name == "26.2"
+    assert spec_26_2.play_s2c_keep_alive == 0x2C
+    assert spec_26_2.play_c2s_keep_alive == 0x1C
+    assert spec_26_2.play_s2c_position == 0x48
+    assert spec_26_2.play_c2s_position == 0x1E
+
+    spec_1_21_4 = get_protocol_spec(PROTOCOL_1_21_4)
+    assert spec_1_21_4.version_name == "1.21.4"
+    assert spec_1_21_4.play_s2c_keep_alive == 0x27
+
+    with pytest.raises(ValueError):
+        get_protocol_spec(999999)

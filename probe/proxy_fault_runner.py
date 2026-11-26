@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 from probe import db
 from probe.load_runner import run_load_campaign
+from probe.protocol import DEFAULT_PROTOCOL_VERSION
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PROXY_BIN = ROOT_DIR / "proxy" / "build" / "blockprobe_proxy"
@@ -43,6 +44,8 @@ def main() -> None:
     parser.add_argument("--max-bots", type=int, default=20)
     parser.add_argument("--step", type=int, default=10)
     parser.add_argument("--hold-seconds", type=int, default=6)
+    parser.add_argument("--protocol-version", type=int, default=DEFAULT_PROTOCOL_VERSION)
+    parser.add_argument("--skip-rcon", action="store_true")
     args = parser.parse_args()
 
     if not PROXY_BIN.exists():
@@ -87,7 +90,9 @@ def main() -> None:
                     max_bots=args.max_bots,
                     step=args.step,
                     hold_seconds=args.hold_seconds,
+                    protocol_version=args.protocol_version,
                     test_type="proxy_fault",
+                    skip_rcon=args.skip_rcon,
                     save_db=True,
                 )
             )

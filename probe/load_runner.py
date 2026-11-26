@@ -14,7 +14,7 @@ from typing import List, Optional
 from dotenv import load_dotenv
 
 from probe import db
-from probe.protocol import PROTOCOL_1_21_4, BotSessionResult, run_virtual_bot
+from probe.protocol import DEFAULT_PROTOCOL_VERSION, BotSessionResult, run_virtual_bot
 from probe.rcon_metrics import RconClient
 from probe.shockbyte_probe import server_list_ping
 
@@ -30,8 +30,9 @@ async def run_load_campaign(
     max_bots: int = 50,
     step: int = 10,
     hold_seconds: int = 8,
-    protocol_version: int = PROTOCOL_1_21_4,
+    protocol_version: int = DEFAULT_PROTOCOL_VERSION,
     test_type: str = "load",
+    skip_rcon: bool = False,
     save_db: bool = True,
     dsn: Optional[str] = None,
 ) -> dict:
@@ -91,20 +92,23 @@ async def run_load_campaign(
                 online_count = sum(1 for t in bot_tasks if not t.done())
                 disconnects = sum(1 for t in bot_tasks if t.done())
 
-                try:
-                    with RconClient(rcon_host, rcon_port, rcon_password, timeout=3.0) as rcon:
-                        tm = rcon.query_ticks()
-                        mspt_avg = tm.mspt_avg
-                        mspt_p50 = tm.mspt_p50
-                        mspt_p95 = tm.mspt_p95
-                        mspt_p99 = tm.mspt_p99
-                        srv_players = rcon.query_player_count()
-                        if srv_players is not None:
-                            online_count = srv_players
-                except Exception as exc:
-                    print(f"[load] RCON warning at t={elapsed}s: {exc}", flush=True)
-                    if not ping.ok:
-                        crashed = True
+                if not skip_rcon:
+                    try:
+                        with RconClient(rcon_host, rcon_port, rcon_password, timeout=3.0) as rcon:
+                            tm = rcon.query_ticks()
+                            mspt_avg = tm.mspt_avg
+                            mspt_p50 = tm.mspt_p50
+                            mspt_p95 = tm.mspt_p95
+                            mspt_p99 = tm.mspt_p99
+                            srv_players = rcon.query_player_count()
+                            if srv_players is not None:
+                                online_count = srv_players
+                    except Exception as exc:
+                        print(f"[load] RCON warning at t={elapsed}s: {exc}", flush=True)
+                        if not ping.ok:
+                            crashed = True
+                elif not ping.ok:
+                    crashed = True
 
                 if mspt_p95 is not None and mspt_p95 <= 50.0 and online_count > max_bots_under_50ms:
                     max_bots_under_50ms = online_count
@@ -175,7 +179,9 @@ def main() -> None:
     parser.add_argument("--max-bots", type=int, default=50)
     parser.add_argument("--step", type=int, default=10)
     parser.add_argument("--hold-seconds", type=int, default=8)
+    parser.add_argument("--protocol-version", type=int, default=DEFAULT_PROTOCOL_VERSION)
     parser.add_argument("--test-type", default="load", choices=["load", "proxy_fault"])
+    parser.add_argument("--skip-rcon", action="store_true")
     parser.add_argument("--no-db", action="store_true")
     args = parser.parse_args()
 
@@ -190,7 +196,9 @@ def main() -> None:
             max_bots=args.max_bots,
             step=args.step,
             hold_seconds=args.hold_seconds,
+            protocol_version=args.protocol_version,
             test_type=args.test_type,
+            skip_rcon=args.skip_rcon,
             save_db=not args.no_db,
         )
     )

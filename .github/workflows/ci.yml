@@ -53,7 +53,7 @@ jobs:
           python-version: "3.12"
       - name: Install Python test dependencies
         run: pip install -r requirements.txt
-      - name: Start Postgres, Minecraft Vanilla 1.21.4, and C++ proxy
+      - name: Start Postgres, Minecraft Vanilla 26.2, and C++ proxy
         run: docker compose up --build -d db mc-server proxy
       - name: Wait for healthy Minecraft server
         run: |
