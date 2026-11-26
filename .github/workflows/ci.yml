@@ -1,0 +1,79 @@
+name: BlockProbe CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cpp-proxy-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test C++ proxy
+        run: cd proxy && make clean && make && make test
+
+  python-unit-and-db-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: blockprobe
+          POSTGRES_PASSWORD: blockprobe
+          POSTGRES_DB: blockprobe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Build C++ proxy for CLI test
+        run: cd proxy && make clean && make
+      - name: Run unit, Hypothesis, C++ proxy CLI, PostgreSQL analytics, and dashboard tests
+        env:
+          BLOCKPROBE_DB_DSN: postgresql://blockprobe:blockprobe@127.0.0.1:5432/blockprobe
+        run: pytest -v tests/test_protocol.py tests/test_proxy_cli.py tests/test_rcon_and_db.py tests/test_sql_analytics.py tests/test_dashboard.py
+
+  docker-live-mc-integration:
+    runs-on: ubuntu-latest
+    needs: [cpp-proxy-tests, python-unit-and-db-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python test dependencies
+        run: pip install -r requirements.txt
+      - name: Start Postgres, Minecraft Vanilla 1.21.4, and C++ proxy
+        run: docker compose up --build -d db mc-server proxy
+      - name: Wait for healthy Minecraft server
+        run: |
+          for i in $(seq 1 40); do
+            if docker compose ps mc-server | grep -q "healthy"; then
+              echo "Minecraft server healthy!"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs mc-server
+          exit 1
+      - name: Run live fuzzing and virtual-player smoke suite
+        env:
+          BLOCKPROBE_DB_DSN: postgresql://blockprobe:blockprobe@127.0.0.1:5432/blockprobe
+          BLOCKPROBE_MC_HOST: 127.0.0.1
+          BLOCKPROBE_MC_PORT: "25577"
+          BLOCKPROBE_RCON_HOST: 127.0.0.1
+          BLOCKPROBE_RCON_PORT: "25575"
+        run: pytest -v tests/test_fuzz_and_load.py
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v

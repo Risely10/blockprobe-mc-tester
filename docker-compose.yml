@@ -1,0 +1,64 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-blockprobe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blockprobe}
+      POSTGRES_DB: ${POSTGRES_DB:-blockprobe}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/analytics.sql:/docker-entrypoint-initdb.d/02_analytics.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blockprobe -d blockprobe"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mc-server:
+    image: itzg/minecraft-server:java21
+    env_file:
+      - ${MC_PROFILE_ENV:-servers/vanilla.env}
+    ports:
+      - "25565:25565"
+      - "25575:25575"
+    volumes:
+      - mc_data:/data
+    healthcheck:
+      test: mc-health
+      start_period: 45s
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  proxy:
+    build: .
+    command:
+      [
+        "./proxy/build/blockprobe_proxy",
+        "--listen-port", "25577",
+        "--target-host", "mc-server",
+        "--target-port", "25565",
+        "--stats-out", "/tmp/proxy_stats.json"
+      ]
+    ports:
+      - "25577:25577"
+    depends_on:
+      mc-server:
+        condition: service_healthy
+
+  dashboard:
+    build: .
+    environment:
+      BLOCKPROBE_DB_DSN: postgresql://blockprobe:blockprobe@db:5432/blockprobe
+    ports:
+      - "8501:8501"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  mc_data:

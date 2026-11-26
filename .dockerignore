@@ -1,0 +1,9 @@
+.venv/
+.git/
+.pytest_cache/
+.hypothesis/
+__pycache__/
+*.pyc
+proxy/build/
+servers/data/
+.env

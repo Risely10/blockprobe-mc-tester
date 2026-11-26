@@ -1,0 +1,21 @@
+# Build artifacts & C++ objects
+proxy/build/
+*.o
+*.dSYM/
+*.out
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+
+# Environments & secrets (never commit Shockbyte host/RCON passwords)
+.env
+*.env.local
+
+# Local Docker / Minecraft world & logs
+servers/data/
+*.log
+docs/screenshots/*.tmp*
