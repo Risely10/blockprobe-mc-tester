@@ -66,14 +66,14 @@ jobs:
           done
           docker compose logs mc-server
           exit 1
-      - name: Run live fuzzing and virtual-player smoke suite
+      - name: Run live fuzzing, virtual-player smoke suite, and populated dashboard test
         env:
           BLOCKPROBE_DB_DSN: postgresql://blockprobe:blockprobe@127.0.0.1:5432/blockprobe
           BLOCKPROBE_MC_HOST: 127.0.0.1
           BLOCKPROBE_MC_PORT: "25577"
           BLOCKPROBE_RCON_HOST: 127.0.0.1
           BLOCKPROBE_RCON_PORT: "25575"
-        run: pytest -v tests/test_fuzz_and_load.py
+        run: pytest -v tests/test_fuzz_and_load.py tests/test_dashboard.py
       - name: Tear down stack
         if: always()
         run: docker compose down -v

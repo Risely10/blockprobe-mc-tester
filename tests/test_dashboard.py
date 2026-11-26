@@ -17,4 +17,5 @@ def test_streamlit_dashboard_renders_without_errors() -> None:
     at.run()
     assert not at.exception
     assert len(at.error) == 0
-    assert len(at.metric) >= 5
+    # Empty database shows the info banner; populated database renders KPI metrics.
+    assert len(at.metric) >= 5 or len(at.info) >= 1
