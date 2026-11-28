@@ -10,6 +10,8 @@ from probe.protocol import (
     DEFAULT_PROTOCOL_VERSION,
     PROTOCOL_1_21_4,
     PROTOCOL_26_2,
+    VALID_WORKLOADS,
+    BotLiveState,
     decode_string,
     decode_varint,
     encode_string,
@@ -17,6 +19,7 @@ from probe.protocol import (
     get_protocol_spec,
     offline_player_uuid,
     pack_packet,
+    validate_workload,
 )
 
 
@@ -82,6 +85,9 @@ def test_protocol_specs_default_to_26_2_and_keep_1_21_4() -> None:
     assert spec_26_2.play_c2s_keep_alive == 0x1C
     assert spec_26_2.play_s2c_position == 0x48
     assert spec_26_2.play_c2s_position == 0x1E
+    assert spec_26_2.play_s2c_level_chunk_with_light == 0x2D
+    assert spec_26_2.play_s2c_abilities == 0x40
+    assert spec_26_2.play_c2s_abilities == 0x28
 
     spec_1_21_4 = get_protocol_spec(PROTOCOL_1_21_4)
     assert spec_1_21_4.version_name == "1.21.4"
@@ -89,3 +95,16 @@ def test_protocol_specs_default_to_26_2_and_keep_1_21_4() -> None:
 
     with pytest.raises(ValueError):
         get_protocol_spec(999999)
+
+
+def test_workload_validation_and_live_state_defaults() -> None:
+    assert VALID_WORKLOADS == ("baseline", "explore")
+    assert validate_workload("baseline") == "baseline"
+    assert validate_workload("explore") == "explore"
+    with pytest.raises(ValueError):
+        validate_workload("invalid_mode")
+
+    st = BotLiveState(username="bp_bot_001")
+    assert st.entered_play is False
+    assert st.in_play is False
+    assert st.chunks_received == 0

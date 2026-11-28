@@ -86,3 +86,23 @@ def test_cpp_proxy_strict_framing_and_stats(tmp_path: Path) -> None:
         if proc.poll() is None:
             proc.kill()
         srv.close()
+
+
+def test_python_cli_entrypoints_parse_help() -> None:
+    import sys
+
+    for mod in (
+        "probe.load_runner",
+        "probe.proxy_fault_runner",
+        "probe.fuzzer",
+        "probe.shockbyte_probe",
+        "probe.benchmark",
+        "probe.suite",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-m", mod, "--help"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, f"{mod} --help failed: {res.stderr}"

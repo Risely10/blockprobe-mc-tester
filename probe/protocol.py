@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import struct
 import uuid
 import zlib
@@ -13,6 +14,7 @@ from typing import Dict, Optional, Tuple
 PROTOCOL_1_21_4 = 769
 PROTOCOL_26_2 = 776
 DEFAULT_PROTOCOL_VERSION = PROTOCOL_26_2
+VALID_WORKLOADS = ("baseline", "explore")
 
 
 @dataclass(frozen=True)
@@ -39,12 +41,15 @@ class ProtocolSpec:
     play_c2s_chunk_batch_received: int = 0x0B
     play_c2s_keep_alive: int = 0x1C
     play_c2s_position: int = 0x1E
+    play_c2s_abilities: int = 0x28
     play_c2s_player_loaded: int = 0x2C
     play_c2s_pong: int = 0x2D
     play_s2c_chunk_batch_finished: int = 0x0B
     play_s2c_disconnect: int = 0x20
     play_s2c_keep_alive: int = 0x2C
+    play_s2c_level_chunk_with_light: Optional[int] = 0x2D
     play_s2c_ping: int = 0x3D
+    play_s2c_abilities: Optional[int] = 0x40
     play_s2c_position: int = 0x48
 
 
@@ -60,12 +65,15 @@ PROTOCOL_SPECS: Dict[int, ProtocolSpec] = {
         play_c2s_chunk_batch_received=0x09,
         play_c2s_keep_alive=0x1A,
         play_c2s_position=0x1C,
+        play_c2s_abilities=0x26,
         play_c2s_player_loaded=0x2A,
         play_c2s_pong=0x2B,
         play_s2c_chunk_batch_finished=0x0C,
         play_s2c_disconnect=0x1D,
         play_s2c_keep_alive=0x27,
+        play_s2c_level_chunk_with_light=None,
         play_s2c_ping=0x37,
+        play_s2c_abilities=None,
         play_s2c_position=0x42,
     ),
 }
@@ -259,12 +267,37 @@ def build_client_settings(view_distance: int = 6) -> bytes:
 
 
 @dataclass
+class BotLiveState:
+    username: str
+    phase: str = "connecting"
+    entered_play: bool = False
+    in_play: bool = False
+    disconnected: bool = False
+    unexpected_disconnect: bool = False
+    disconnect_reason: Optional[str] = None
+    error_kind: str = "none"  # none | timeout | refused | disconnect | protocol
+    keep_alives_answered: int = 0
+    chunks_received: int = 0
+    chunk_batches_received: int = 0
+    position_updates_sent: int = 0
+
+
+@dataclass
 class BotSessionResult:
     username: str
     connected_play: bool
+    entered_play: bool
     keep_alives_answered: int
     avg_keepalive_gap_ms: Optional[float]
     disconnect_reason: Optional[str] = None
+    chunks_received: int = 0
+    error_kind: str = "none"
+
+
+def validate_workload(workload: str) -> str:
+    if workload not in VALID_WORKLOADS:
+        raise ValueError(f"Unsupported workload={workload!r}; expected one of {VALID_WORKLOADS}")
+    return workload
 
 
 async def run_virtual_bot(
@@ -275,26 +308,40 @@ async def run_virtual_bot(
     *,
     protocol_version: int = DEFAULT_PROTOCOL_VERSION,
     connect_timeout: float = 8.0,
+    workload: str = "baseline",
+    bot_index: int = 0,
+    state: Optional[BotLiveState] = None,
 ) -> BotSessionResult:
     """Connect one headless bot through Handshake -> Login -> Config -> Play."""
+    validate_workload(workload)
     spec = get_protocol_spec(protocol_version)
+    live = state if state is not None else BotLiveState(username=username)
     reader: Optional[asyncio.StreamReader] = None
     writer: Optional[asyncio.StreamWriter] = None
     compression = -1
     keep_alives = 0
     in_play = False
+    entered_play = False
+    chunks_received = 0
     disconnect_reason: Optional[str] = None
+    error_kind = "none"
     pos_x, pos_y, pos_z = 0.0, 64.0, 0.0
     have_pos = False
     sent_loaded = False
+    can_fly = False
+    flying = False
+    turn_offset = 0
+    golden_angle = 2.399963229728653
 
     try:
+        live.phase = "connecting"
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(host, port),
             timeout=connect_timeout,
         )
 
         # 1. Handshake (next_state=2 Login) + Login Start
+        live.phase = "login"
         writer.write(build_handshake(host, port, 2, protocol_version))
         writer.write(build_login_start(username, protocol_version=protocol_version))
         await writer.drain()
@@ -306,23 +353,25 @@ async def run_virtual_bot(
                 compression, _ = decode_varint(payload, 0)
             elif pkt_id == spec.login_s2c_encryption_request:
                 disconnect_reason = "Server requires online-mode authentication (encryption request)"
-                return BotSessionResult(username, False, 0, None, disconnect_reason)
+                error_kind = "disconnect"
+                return BotSessionResult(username, False, False, 0, None, disconnect_reason, 0, error_kind)
             elif pkt_id == spec.login_s2c_success:
                 writer.write(pack_packet(spec.login_c2s_ack, b"", compression))
                 await writer.drain()
                 break
             elif pkt_id == spec.login_s2c_disconnect:
                 disconnect_reason = payload.decode("utf-8", errors="replace")
-                return BotSessionResult(username, False, 0, None, disconnect_reason)
+                error_kind = "disconnect"
+                return BotSessionResult(username, False, False, 0, None, disconnect_reason, 0, error_kind)
 
         # 3. Configuration Phase
+        live.phase = "config"
         writer.write(pack_packet(spec.cfg_c2s_settings, build_client_settings(6), compression))
         await writer.drain()
 
         while True:
-            pkt_id, payload = await asyncio.wait_for(read_packet(reader, compression), timeout=15.0)
+            pkt_id, payload = await asyncio.wait_for(read_packet(reader, compression), timeout=30.0)
             if pkt_id == spec.cfg_s2c_known_packs:
-                # Echo back the exact known-packs payload so vanilla/Paper skip sending duplicate registries.
                 writer.write(pack_packet(spec.cfg_c2s_known_packs, payload, compression))
                 await writer.drain()
             elif pkt_id == spec.cfg_s2c_keep_alive:
@@ -335,61 +384,145 @@ async def run_virtual_bot(
                 writer.write(pack_packet(spec.cfg_c2s_finish, b"", compression))
                 await writer.drain()
                 in_play = True
+                live.in_play = True
+                live.phase = "play"
                 break
             elif pkt_id == spec.cfg_s2c_disconnect:
                 disconnect_reason = payload.decode("utf-8", errors="replace")
-                return BotSessionResult(username, False, 0, None, disconnect_reason)
+                error_kind = "disconnect"
+                return BotSessionResult(username, False, False, 0, None, disconnect_reason, 0, error_kind)
 
         # 4. Play Phase loop
         step_counter = 0
+        move_interval = 0.10 if workload == "explore" else 0.50
+        read_timeout = 0.05 if workload == "explore" else 0.25
         last_move = asyncio.get_running_loop().time()
+
         while not stop_event.is_set():
             now_t = asyncio.get_running_loop().time()
-            if have_pos and (now_t - last_move) >= 0.5:
+            if have_pos and (now_t - last_move) >= move_interval:
                 step_counter += 1
-                dx = 0.08 if (step_counter % 2 == 0) else -0.08
-                pos_x += dx
-                move_payload = struct.pack(">dddB", pos_x, pos_y, pos_z, 0x01)
+                if workload == "explore":
+                    if can_fly and not flying:
+                        writer.write(pack_packet(spec.play_c2s_abilities, struct.pack(">b", 0x02), compression))
+                        flying = True
+                    heading = (bot_index * golden_angle) + (turn_offset * (math.pi / 3.0))
+                    if flying:
+                        horiz_step = 0.75 if pos_y >= 115.0 else 0.45
+                        if pos_y < 118.0:
+                            pos_y = min(118.0, pos_y + 0.60)
+                        on_ground_flag = 0x00
+                    else:
+                        horiz_step = 0.35
+                        on_ground_flag = 0x01
+                    pos_x += horiz_step * math.cos(heading)
+                    pos_z += horiz_step * math.sin(heading)
+                    move_payload = struct.pack(">dddB", pos_x, pos_y, pos_z, on_ground_flag)
+                else:
+                    dx = 0.08 if (step_counter % 2 == 0) else -0.08
+                    pos_x += dx
+                    move_payload = struct.pack(">dddB", pos_x, pos_y, pos_z, 0x01)
+
                 writer.write(pack_packet(spec.play_c2s_position, move_payload, compression))
                 await writer.drain()
+                live.position_updates_sent += 1
                 last_move = now_t
 
             try:
-                pkt_id, payload = await asyncio.wait_for(read_packet(reader, compression), timeout=0.5)
+                pkt_id, payload = await asyncio.wait_for(read_packet(reader, compression), timeout=read_timeout)
             except asyncio.TimeoutError:
                 continue
 
             if pkt_id == spec.play_s2c_keep_alive:
                 keep_alives += 1
+                live.keep_alives_answered = keep_alives
                 writer.write(pack_packet(spec.play_c2s_keep_alive, payload[:8], compression))
                 await writer.drain()
             elif pkt_id == spec.play_s2c_ping:
                 writer.write(pack_packet(spec.play_c2s_pong, payload[:4], compression))
                 await writer.drain()
+            elif spec.play_s2c_level_chunk_with_light is not None and pkt_id == spec.play_s2c_level_chunk_with_light:
+                chunks_received += 1
+                live.chunks_received = chunks_received
             elif pkt_id == spec.play_s2c_chunk_batch_finished:
+                live.chunk_batches_received += 1
                 writer.write(pack_packet(spec.play_c2s_chunk_batch_received, struct.pack(">f", 20.0), compression))
                 await writer.drain()
+            elif spec.play_s2c_abilities is not None and pkt_id == spec.play_s2c_abilities:
+                if len(payload) >= 1:
+                    (ab_flags,) = struct.unpack(">b", payload[:1])
+                    can_fly = bool(ab_flags & 0x04)
+                    if workload == "explore" and can_fly and not flying:
+                        writer.write(pack_packet(spec.play_c2s_abilities, struct.pack(">b", 0x02), compression))
+                        await writer.drain()
+                        flying = True
             elif pkt_id == spec.play_s2c_position:
                 tp_id, next_pos = decode_varint(payload, 0)
-                if len(payload) >= next_pos + 24:
+                if len(payload) >= next_pos + 56:
+                    rx, ry, rz = struct.unpack(">ddd", payload[next_pos : next_pos + 24])
+                    (rel_flags,) = struct.unpack(">I", payload[next_pos + 52 : next_pos + 56])
+                    pos_x = (pos_x + rx) if (rel_flags & 0x01) else rx
+                    pos_y = (pos_y + ry) if (rel_flags & 0x02) else ry
+                    pos_z = (pos_z + rz) if (rel_flags & 0x04) else rz
+                    have_pos = True
+                elif len(payload) >= next_pos + 24:
                     pos_x, pos_y, pos_z = struct.unpack(">ddd", payload[next_pos : next_pos + 24])
                     have_pos = True
+                if sent_loaded and workload == "explore":
+                    # Rubberband detected on terrain/wall: turn 60 degrees cleanly
+                    turn_offset += 1
                 writer.write(pack_packet(spec.play_c2s_teleport_confirm, encode_varint(tp_id), compression))
                 if not sent_loaded:
                     writer.write(pack_packet(spec.play_c2s_player_loaded, b"", compression))
                     sent_loaded = True
+                    entered_play = True
+                    live.entered_play = True
                 await writer.drain()
             elif pkt_id == spec.play_s2c_disconnect:
                 disconnect_reason = payload.decode("utf-8", errors="replace")
+                error_kind = "disconnect"
                 break
 
-        return BotSessionResult(username, in_play, keep_alives, None, disconnect_reason)
+        return BotSessionResult(
+            username,
+            in_play,
+            entered_play,
+            keep_alives,
+            None,
+            disconnect_reason,
+            chunks_received,
+            error_kind,
+        )
 
     except asyncio.CancelledError:
-        return BotSessionResult(username, in_play, keep_alives, None, disconnect_reason)
+        return BotSessionResult(
+            username, in_play, entered_play, keep_alives, None, disconnect_reason, chunks_received, error_kind
+        )
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        error_kind = "timeout"
+        disconnect_reason = f"Timeout in {live.phase}: {exc}"
+        return BotSessionResult(
+            username, in_play, entered_play, keep_alives, None, disconnect_reason, chunks_received, error_kind
+        )
+    except ConnectionRefusedError as exc:
+        error_kind = "refused"
+        disconnect_reason = str(exc)
+        return BotSessionResult(
+            username, in_play, entered_play, keep_alives, None, disconnect_reason, chunks_received, error_kind
+        )
     except Exception as exc:
-        return BotSessionResult(username, in_play, keep_alives, None, str(exc))
+        error_kind = "protocol"
+        disconnect_reason = str(exc)
+        return BotSessionResult(
+            username, in_play, entered_play, keep_alives, None, disconnect_reason, chunks_received, error_kind
+        )
     finally:
+        live.disconnected = True
+        live.in_play = False
+        live.disconnect_reason = disconnect_reason
+        live.error_kind = error_kind
+        live.unexpected_disconnect = not stop_event.is_set()
+        live.phase = "disconnected"
         if writer is not None:
             try:
                 writer.close()

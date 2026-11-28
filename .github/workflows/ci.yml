@@ -41,7 +41,7 @@ jobs:
       - name: Run unit, Hypothesis, C++ proxy CLI, PostgreSQL analytics, and dashboard tests
         env:
           BLOCKPROBE_DB_DSN: postgresql://blockprobe:blockprobe@127.0.0.1:5432/blockprobe
-        run: pytest -v tests/test_protocol.py tests/test_proxy_cli.py tests/test_rcon_and_db.py tests/test_sql_analytics.py tests/test_dashboard.py
+        run: pytest -v tests/test_protocol.py tests/test_proxy_cli.py tests/test_rcon_and_db.py tests/test_sql_analytics.py tests/test_dashboard.py tests/test_failure_classification.py tests/test_export.py
 
   docker-live-mc-integration:
     runs-on: ubuntu-latest

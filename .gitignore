@@ -19,3 +19,5 @@ __pycache__/
 servers/data/
 *.log
 docs/screenshots/*.tmp*
+results/
+.cache/

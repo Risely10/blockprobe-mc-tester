@@ -43,8 +43,11 @@ def main() -> None:
     parser.add_argument("--strict-framing", action="store_true")
     parser.add_argument("--max-bots", type=int, default=20)
     parser.add_argument("--step", type=int, default=10)
-    parser.add_argument("--hold-seconds", type=int, default=6)
+    parser.add_argument("--warmup-seconds", type=int, default=2)
+    parser.add_argument("--stage-duration", "--hold-seconds", dest="stage_duration", type=int, default=6)
+    parser.add_argument("--workload", default="baseline", choices=["baseline", "explore"])
     parser.add_argument("--protocol-version", type=int, default=DEFAULT_PROTOCOL_VERSION)
+    parser.add_argument("--export-dir", default=None)
     parser.add_argument("--skip-rcon", action="store_true")
     args = parser.parse_args()
 
@@ -89,8 +92,12 @@ def main() -> None:
                     profile=args.profile,
                     max_bots=args.max_bots,
                     step=args.step,
-                    hold_seconds=args.hold_seconds,
+                    warmup_seconds=args.warmup_seconds,
+                    stage_duration=args.stage_duration,
+                    workload=args.workload,
                     protocol_version=args.protocol_version,
+                    direct_mc_port=args.target_port,
+                    export_dir=Path(args.export_dir) if args.export_dir else None,
                     test_type="proxy_fault",
                     skip_rcon=args.skip_rcon,
                     save_db=True,
@@ -111,7 +118,8 @@ def main() -> None:
                             (json.dumps(proxy_stats), summary["run_id"]),
                         )
                     conn.commit()
-        print(f"Proxy fault campaign complete: {summary}")
+        compact = {k: v for k, v in summary.items() if k not in ("raw_samples", "metadata")}
+        print(f"Proxy fault campaign complete: {compact}")
         print(f"C++ proxy telemetry: {proxy_stats}")
 
 

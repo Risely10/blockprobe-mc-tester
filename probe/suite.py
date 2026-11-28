@@ -13,7 +13,12 @@ def print_report(dsn: Optional[str] = None) -> None:
     with db.get_connection(dsn) as conn:
         with conn.cursor() as cur:
             print("\n=== Load Capacity Summary ===")
-            cur.execute("SELECT * FROM v_load_capacity_summary;")
+            cur.execute("SELECT * FROM v_load_capacity_summary ORDER BY started_at DESC;")
+            for row in cur.fetchall():
+                print(row)
+
+            print("\n=== Repeat Variation Summary ===")
+            cur.execute("SELECT * FROM v_repeat_variation_summary;")
             for row in cur.fetchall():
                 print(row)
 
